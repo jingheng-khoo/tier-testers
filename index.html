@@ -77,6 +77,18 @@ label input{flex:none;width:100%}
 <ol id="list"></ol>
 <h2 id="rtitle"></h2>
 <ol id="results"></ol>
+<dialog id="lobbydlg">
+  <form id="lobbyform">
+    <h2>Choose Bloxd lobby</h2>
+    <p id="lobbywho"></p>
+    <label>Bloxd lobby name or code
+      <input id="lobbycode" maxlength="80" required autocomplete="off" placeholder="Enter the lobby to join">
+    </label>
+    <button class="primary" type="submit">Start test and notify user</button>
+    <button id="lobbycancel" type="button">Cancel</button>
+    <div id="lobbyerr" role="alert"></div>
+  </form>
+</dialog>
 <dialog id="tierdlg">
   <p id="who"></p>
   <div id="tiers"></div>
@@ -130,6 +142,18 @@ const TIERS=[1,2,3,4,5,6].flatMap(n=>["HT"+n,"MT"+n,"LT"+n]);
 let results=[], grading=null;
 
 const mine=m=>user&&queue.find(q=>q.uid===user.uid&&q.mode===m);
+// The tester field carries the display name and optional Bloxd lobby.
+const lobbySeparator=" | Bloxd lobby: ";
+function testDetails(value){
+  const [name,...lobby]=String(value||"").split(lobbySeparator);
+  return {name,lobby:lobby.join(lobbySeparator)};
+}
+function upMessage(q){
+  const {name,lobby}=testDetails(q.tester);
+  return lobby
+    ? "You're up for "+q.mode+"! Join Bloxd lobby: "+lobby+" (tester: "+name+")."
+    : "You're up for "+q.mode+"! "+name+" will email you.";
+}
 const position=e=>queue.filter(q=>q.mode===e.mode&&q.status==="waiting").findIndex(q=>q.id===e.id)+1;
 
 function render(){
@@ -149,13 +173,13 @@ function render(){
     const isMe=user&&q.uid===user.uid;
     const li=el("li","",(isMe?"mine":"")+(seen.has(q.id)?"":" new"));
     seen.add(q.id);
-    const status=q.status==="testing"?"being tested by "+q.tester:"#"+position(q);
+    const status=q.status==="testing"?"being tested by "+testDetails(q.tester).name+(testDetails(q.tester).lobby?" · Bloxd lobby: "+testDetails(q.tester).lobby:""):"#"+position(q);
     const info=el("span",q.ign+(isMe?" (you)":"")+", "+status);
     li.append(info);
     if(tester){
       if(contacts.has(q.id)) info.textContent+=", email: "+contacts.get(q.id);
       else getDoc(doc(db,"contacts",q.id)).then(s=>{if(s.exists()){contacts.set(q.id,s.data().email);render()}}).catch(fail);
-      if(q.status==="waiting") li.append(action("Start test",()=>updateDoc(doc(db,"queue",q.id),{status:"testing",tester:user.email.split("@")[0]})));
+      if(q.status==="waiting") li.append(action("Start test",()=>openLobbyPicker(q)));
       if(q.status==="testing"){
         const g=el("button","Give tier","primary");
         g.onclick=()=>{grading=q;$("who").textContent="Tier for "+q.ign+" in "+q.mode;$("terr").textContent="";$("tierdlg").showModal()};
@@ -168,7 +192,7 @@ function render(){
   $("list").replaceChildren(...(rows.length?rows:[el("li","Nobody is in this queue yet.")]));
 
   const up=queue.filter(q=>user&&q.uid===user.uid&&q.status==="testing");
-  const text=up.map(q=>"You're up for "+q.mode+"! "+q.tester+" will email you.").join(" ");
+  const text=up.map(upMessage).join(" ");
   $("up").hidden=!text;
   $("up").className=text?"alert":"";
   if(text!==wasUp){
@@ -191,6 +215,36 @@ function render(){
   $("staff").textContent=tester?"Sign out":"Tester sign in";
 }
 
+let lobbyTarget=null;
+function openLobbyPicker(q){
+  lobbyTarget=q.id;
+  $("lobbywho").textContent="Choose where "+q.ign+" should join you for "+q.mode+".";
+  $("lobbycode").value="";
+  $("lobbyerr").textContent="";
+  $("lobbydlg").showModal();
+  $("lobbycode").focus();
+}
+$("lobbycancel").onclick=()=>$("lobbydlg").close();
+$("lobbyform").onsubmit=async e=>{
+  e.preventDefault();
+  const lobby=$("lobbycode").value.trim();
+  if(!lobby){$("lobbyerr").textContent="Enter a lobby name or code.";return}
+  if(!lobbyTarget||!user||!tester) return;
+  const submit=$("lobbyform").querySelector('[type="submit"]');
+  submit.disabled=true;
+  try{
+    await updateDoc(doc(db,"queue",lobbyTarget),{
+      status:"testing",
+      tester:user.email.split("@")[0]+lobbySeparator+lobby
+    });
+    $("lobbydlg").close();
+    lobbyTarget=null;
+    say("Test started. Lobby sent to the user.");
+  }catch(x){
+    $("lobbyerr").textContent="Could not start test: "+(x.code||x.message);
+  }finally{submit.disabled=false}
+};
+
 function fail(e){console.error(e);say("That didn't work. Check your connection and try again. ("+(e.code||e.message)+")")}
 function action(label,fn){
   const b=el("button",label);
@@ -200,7 +254,7 @@ function action(label,fn){
       setTimeout(()=>{delete b.dataset.sure;b.textContent=label},3000);
       return;
     }
-    b.disabled=true;fn().catch(e=>{b.disabled=false;fail(e)})};
+    b.disabled=true;Promise.resolve().then(fn).catch(fail).finally(()=>{b.disabled=false})};
   return b;
 }
 function remove(id){
