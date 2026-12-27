@@ -202,6 +202,8 @@ footer { margin-top: 28px }
 .queue-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 28px 0 12px }
 .queue-heading h2 { margin: 0 }
 #refreshQueue { white-space: nowrap }
+#refreshStatus:empty { display: none }
+#refreshStatus { margin: 0 0 12px; color: var(--mint); font-size: .9rem }
 @media (max-width: 360px) {
   .queue-heading { flex-wrap: wrap }
 }
@@ -227,6 +229,7 @@ footer { margin-top: 28px }
   <h2 id="title"></h2>
   <button id="refreshQueue" type="button">Refresh queue</button>
 </div>
+<p id="refreshStatus" role="status" aria-live="polite"></p>
 <ol id="list"></ol>
 <h2 id="rtitle"></h2>
 <ol id="results"></ol>
@@ -290,6 +293,8 @@ for(const k of ["ign","pemail"]){
 const app=initializeApp(firebaseConfig,"tester"), auth=getAuth(app), db=getFirestore(app);
 isSupported().then(ok=>ok&&getAnalytics(app)).catch(()=>{});
 let mode=MODES[0], queue=[], user=null, tester=false, busy=false;
+const lastChecked=new Map();
+let queueLoaded=false;
 const contacts=new Map();
 const TIERS=[1,2,3,4,5,6].flatMap(n=>["HT"+n,"MT"+n,"LT"+n]);
 let results=[], grading=null;
@@ -399,17 +404,23 @@ $("lobbyform").onsubmit=async e=>{
 };
 
 $("refreshQueue").onclick=async()=>{
-  const button=$("refreshQueue");
-  const known=new Set(queue.map(q=>q.id));
+  const button=$("refreshQueue"), selectedMode=mode;
+  const known=lastChecked.get(selectedMode);
   button.disabled=true;
   button.textContent="Refreshing…";
+  $("refreshStatus").textContent="Checking "+selectedMode+" queue…";
   try{
     const snapshot=await getDocsFromServer(query(collection(db,"queue"),orderBy("createdAt")));
     queue=snapshot.docs.map(d=>({id:d.id,...d.data()}));
-    const added=queue.filter(q=>q.mode===mode&&q.status==="waiting"&&!known.has(q.id)).length;
+    const waiting=queue.filter(q=>q.mode===selectedMode&&q.status==="waiting");
+    const added=known ? waiting.filter(q=>!known.has(q.id)).length : 0;
+    lastChecked.set(selectedMode,new Set(waiting.map(q=>q.id)));
     render();
-    say(added ? added+" new "+(added===1?"player":"players")+" in "+mode+" queue." : "Queue refreshed. No new players in "+mode+".");
+    $("refreshStatus").textContent=added
+      ? added+" new "+(added===1?"player":"players")+" in "+selectedMode+" since your last check."
+      : selectedMode+" queue refreshed. No new waiting players since your last check.";
   }catch(e){
+    $("refreshStatus").textContent="Could not refresh the queue. Please try again.";
     fail(e);
   }finally{
     button.disabled=false;
@@ -525,7 +536,12 @@ onAuthStateChanged(auth,async u=>{
 });
 onSnapshot(collection(db,"results"),s=>{results=s.docs.map(d=>d.data());render()},fail);
 onSnapshot(query(collection(db,"queue"),orderBy("createdAt")),s=>{
-  queue=s.docs.map(d=>({id:d.id,...d.data()}));render();
+  queue=s.docs.map(d=>({id:d.id,...d.data()}));
+  if(!queueLoaded){
+    queueLoaded=true;
+    for(const m of MODES) lastChecked.set(m,new Set(queue.filter(q=>q.mode===m&&q.status==="waiting").map(q=>q.id)));
+  }
+  render();
 },fail);
 render();
 </script>
